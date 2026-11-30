@@ -164,6 +164,12 @@ func (c *Client) Login(email, password, captchaID, captchaCode string) (LoginOut
 		return out, nil
 	}
 
+	return c.completeLogin(email, password, first.LoginToken)
+}
+
+// completeLogin exchanges a one-time ticket at the NextAuth credentials
+// callback and verifies the session was established.
+func (c *Client) completeLogin(email, password, loginToken string) (LoginOutcome, error) {
 	var csrf struct {
 		Token string `json:"csrfToken"`
 	}
@@ -173,12 +179,11 @@ func (c *Client) Login(email, password, captchaID, captchaCode string) (LoginOut
 	if csrf.Token == "" {
 		return LoginOutcome{}, fmt.Errorf("missing csrf token")
 	}
-
 	form := url.Values{}
 	form.Set("csrfToken", csrf.Token)
 	form.Set("email", email)
 	form.Set("password", password)
-	form.Set("loginTicket", first.LoginToken)
+	form.Set("loginTicket", loginToken)
 	form.Set("callbackUrl", c.Base+"/")
 	form.Set("json", "true")
 	req, err := http.NewRequest(http.MethodPost, c.endpoint("/api/auth/callback/credentials"), strings.NewReader(form.Encode()))
@@ -197,7 +202,6 @@ func (c *Client) Login(email, password, captchaID, captchaCode string) (LoginOut
 	if res.StatusCode >= 400 {
 		return LoginOutcome{Message: fmt.Sprintf("建立会话失败 (%d)", res.StatusCode)}, nil
 	}
-
 	var session struct {
 		User struct {
 			Email string `json:"email"`

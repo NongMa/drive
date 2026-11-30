@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"image"
 	"log"
 	"math"
 	"os"
@@ -23,9 +24,10 @@ const defaultBaseURL = "http://localhost:3000"
 // app holds long-lived state. Views rebuild every frame from it; no element
 // values are ever stored here.
 type app struct {
-	win         *mygo.Window
-	api         *api.Client
-	sessionFile string
+	win            *mygo.Window
+	api            *api.Client
+	sessionFile    string
+	avatarCacheDir string
 
 	screen string // "login" | "files"
 	base   string
@@ -50,6 +52,7 @@ type app struct {
 	settingsOpen    bool
 	dirDraft        string
 	limitDraft      string
+	islandDraft     bool
 	allFolders      []api.Folder
 	foldersLoading  bool
 	expanded        map[string]bool
@@ -97,12 +100,67 @@ type app struct {
 	updateInfo     *releaseUpdate
 	updateDownload *downloadTask
 	updatePath     string
+
+	// Registration / password reset screens mirror the web flows.
+	inviteCode string
+	regName    string
+	regEmail   string
+	regPass    string
+	regConfirm string
+	regCode    string
+	regErr     string
+	regBusy    bool
+
+	resetEmail   string
+	resetPass    string
+	resetConfirm string
+	resetCode    string
+	resetErr     string
+	resetBusy    bool
+	resetDone    bool
+	codeSentAt   time.Time
+	codeSentMsg  string
+
+	profile         api.UserProfile
+	profileImage    ui.ImageSource
+	profileLoading  bool
+	profileErr      string
+	profileName     string
+	profileBusy     bool
+	avatarUploading bool
+	avatarPercent   int
+
+	cropOpen     bool
+	cropPath     string
+	cropBitmap   *ui.Bitmap
+	cropOriginal image.Image
+	cropZoom     float64
+	cropLastZoom float64
+	cropOffset   ui.Point
+	cropBusy     bool
+	cropErr      string
+
+	passOld     string
+	passNew     string
+	passConfirm string
+	passErr     string
+	passBusy    bool
+
+	gridThumbs       map[string]ui.ImageSource
+	gridThumbLoading map[string]bool
+
+	island        *mygo.Window
+	islandHovered bool
+	islandPinned  bool
+	islandOpen    float32
+	islandWant    bool
 }
 
 type appSettings struct {
-	DownloadDir  string `json:"downloadDir"`
-	MaxDownloads int    `json:"maxDownloads"`
-	BaseURL      string `json:"baseUrl"`
+	DownloadDir   string `json:"downloadDir"`
+	MaxDownloads  int    `json:"maxDownloads"`
+	BaseURL       string `json:"baseUrl"`
+	QuickUploadOn bool   `json:"quickUploadOn"`
 }
 
 type downloadTask struct {
@@ -449,9 +507,16 @@ func (a *app) view(c *ui.Context) {
 			a.restoreContent(c)
 		case a.screen == "files":
 			a.filesContent(c)
+		case a.screen == "profile":
+			a.profileContent(c)
+		case a.screen == "register":
+			a.registerContent(c)
+		case a.screen == "reset":
+			a.resetContent(c)
 		default:
 			a.loginContent(c)
 		}
+		a.toast(c)
 
 		if a.confirmLogout {
 			a.logoutDialog(c)
@@ -461,6 +526,9 @@ func (a *app) view(c *ui.Context) {
 		}
 		if a.settingsOpen {
 			a.settingsDialog(c)
+		}
+		if a.cropOpen {
+			a.cropDialog(c)
 		}
 		if a.createFolderOpen {
 			a.createFolderDialog(c)
@@ -585,6 +653,16 @@ func (a *app) settingsDialog(c *ui.Context) {
 			divider(c)
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Column(c).Gap(3).Grow(1).Children(func() {
+					ui.Text(c, "快捷上传面板").FontSize(12).TextColor(t.Text)
+					ui.Text(c, "鼠标移到屏幕顶部中央唤出灵动岛，快速上传文件").
+						FontSize(10).TextColor(t.TextMuted)
+				})
+				ui.Switch(c, &a.islandDraft)
+			})
+
+			divider(c)
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Column(c).Gap(3).Grow(1).Children(func() {
 					ui.Text(c, "检查更新").FontSize(11).TextColor(t.TextMuted)
 					ui.Text(c, "当前版本 v"+currentVersion()).
 						FontSize(11).TextColor(t.TextMuted)
@@ -652,11 +730,13 @@ func (a *app) settingsDialog(c *ui.Context) {
 							a.settings.MaxDownloads = n
 						}
 					}
+					a.settings.QuickUploadOn = a.islandDraft
 					if err := saveSettings(a.settingsPath, a.settings); err != nil {
 						a.setError("保存设置失败: " + err.Error())
 					} else {
 						a.setSuccess("设置已保存")
 						a.pumpDownloads()
+						a.applyIslandEnabled()
 					}
 					a.settingsOpen = false
 				}
@@ -710,6 +790,39 @@ func (a *app) restoreContent(c *ui.Context) {
 	})
 }
 
+// toast renders feedback on every screen, not just the file browser.
+func (a *app) toast(c *ui.Context) {
+	if a.notice == "" {
+		return
+	}
+	t := c.Theme()
+	ttl := 6 * time.Second
+	if a.noticeKind == "success" {
+		ttl = 4 * time.Second
+	}
+	if time.Since(a.noticeAt) > ttl {
+		a.notice, a.noticeKind = "", ""
+		return
+	}
+	c.After(300 * time.Millisecond)
+	tint := ui.Transparent
+	textColor := t.Accent
+	switch a.noticeKind {
+	case "error":
+		tint, textColor = ui.Hex("#e5484d").Alpha(0.28), ui.Hex("#ff9095")
+	case "success":
+		tint, textColor = ui.Hex("#30a46c").Alpha(0.26), ui.Hex("#63dba1")
+	}
+	ui.Row(c).Absolute().Top(64).Right(24).Width(360).ZIndex(15).
+		Padding(9, 12).Gap(10).AlignItems(ui.Center).Radius(9).
+		Material(glass.Glass{Tint: tint}).Children(func() {
+		ui.Text(c, a.notice).FontSize(12).TextColor(textColor).Grow(1)
+		if iconOnlyButton(c, iconX, 24).Clicked() {
+			a.notice, a.noticeKind = "", ""
+		}
+	})
+}
+
 func (a *app) loginContent(c *ui.Context) {
 	t := c.Theme()
 	ui.Row(c).Fill().Justify(ui.Center).AlignItems(ui.Center).Padding(16, 24, 24).Children(func() {
@@ -757,6 +870,19 @@ func (a *app) loginContent(c *ui.Context) {
 			if primary(c, loginLabel, 0).FillWidth().Disabled(a.busy).Clicked() {
 				a.doLogin()
 			}
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+				if ghost(c, "注册账号", 32).Clicked() {
+					a.screen, a.regErr = "register", ""
+					a.resetEmail, a.regEmail = a.email, a.email
+					a.codeSentAt, a.codeSentMsg = time.Time{}, ""
+				}
+				ui.Text(c, "·").FontSize(11).TextColor(t.TextMuted)
+				if ghost(c, "忘记密码？", 32).Clicked() {
+					a.screen, a.resetErr, a.resetDone = "reset", "", false
+					a.resetEmail = a.email
+					a.codeSentAt, a.codeSentMsg = time.Time{}, ""
+				}
+			})
 			ui.Text(c, "资源管家 · MyGo 原生客户端").FontSize(10).
 				TextColor(t.TextMuted).Justify(ui.Center)
 		})
@@ -785,23 +911,32 @@ func (a *app) filesContent(c *ui.Context) {
 			}
 			ui.Box(c).Grow(1)
 			divider(c)
-			ui.Row(c).Gap(10).AlignItems(ui.Center).Padding(6, 4).Children(func() {
+			account := ui.Row(c).Gap(10).AlignItems(ui.Center).Padding(6, 4).Radius(9)
+			account.Children(func() {
 				initial := "?"
 				if len(a.email) > 0 {
 					initial = strings.ToUpper(a.email[:1])
 				}
-				ui.Box(c).Width(30).Height(30).Radius(15).
-					Background(t.Accent.Alpha(0.75)).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-					ui.Text(c, initial).FontSize(13).Bold().TextColor(t.AccentText)
-				})
+				if a.profileImage != nil {
+					ui.Image(c, a.profileImage).Width(30).Height(30).Radius(15).Fit(ui.Contain)
+				} else {
+					ui.Box(c).Width(30).Height(30).Radius(15).
+						Background(t.Accent.Alpha(0.75)).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+						ui.Text(c, initial).FontSize(13).Bold().TextColor(t.AccentText)
+					})
+				}
 				ui.Text(c, a.email).FontSize(11).TextColor(t.TextMuted).Grow(1)
 			})
+			if account.Clicked() {
+				a.openProfile()
+			}
 			if iconButton(c, iconSettings, "设置", 32, false).FillWidth().Clicked() {
 				a.dirDraft = a.settings.DownloadDir
 				if a.dirDraft == "" {
 					a.dirDraft = a.defaultDownloadDir()
 				}
 				a.limitDraft = strconv.Itoa(a.maxDownloads())
+				a.islandDraft = a.settings.QuickUploadOn
 				a.settingsOpen = true
 				a.loadAllFolders()
 			}
@@ -811,33 +946,6 @@ func (a *app) filesContent(c *ui.Context) {
 		})
 
 		ui.Column(c).Grow(1).FillHeight().Gap(14).Children(func() {
-			// Toast.
-			if a.notice != "" {
-				ttl := 6 * time.Second
-				if a.noticeKind == "success" {
-					ttl = 4 * time.Second
-				}
-				if time.Since(a.noticeAt) > ttl {
-					a.notice, a.noticeKind = "", ""
-				} else {
-					c.After(300 * time.Millisecond)
-					tint := ui.Transparent
-					textColor := t.Accent
-					switch a.noticeKind {
-					case "error":
-						tint, textColor = ui.Hex("#e5484d").Alpha(0.28), ui.Hex("#ff9095")
-					case "success":
-						tint, textColor = ui.Hex("#30a46c").Alpha(0.26), ui.Hex("#63dba1")
-					}
-					ui.Row(c).Padding(9, 12).Gap(10).AlignItems(ui.Center).Radius(9).
-						Material(glass.Glass{Tint: tint}).Children(func() {
-						ui.Text(c, a.notice).FontSize(12).TextColor(textColor).Grow(1)
-						if iconOnlyButton(c, iconX, 24).Clicked() {
-							a.notice, a.noticeKind = "", ""
-						}
-					})
-				}
-			}
 
 			// Toolbar.
 			bar := panel(c)
@@ -1037,7 +1145,13 @@ func (a *app) filesContent(c *ui.Context) {
 												ui.Icon(c, kind.Icon).FontSize(20).TextColor(kind.Color.Alpha(0.7))
 												a.downloadIndicator(c, f.ID)
 											})
+										} else if thumb := a.gridThumbs[f.ID]; isImageFile(f) && thumb != nil {
+											ui.Image(c, thumb).Width(minWidth - 24).Height(previewHeight).
+												Fit(ui.Cover).Radius(10)
 										} else {
+											if isImageFile(f) && f.ThumbURL != "" {
+												a.loadGridThumb(f)
+											}
 											ui.Icon(c, kind.Icon).FontSize(34).TextColor(kind.Color)
 										}
 									})
@@ -1362,16 +1476,7 @@ func (a *app) doLogin() {
 				}
 				return
 			}
-			a.screen = "files"
-			a.email = email
-			a.captchaID, a.captchaSVG, a.code = "", "", ""
-			a.settings.BaseURL = strings.TrimSpace(a.base)
-			_ = saveSettings(a.settingsPath, a.settings)
-			a.loadAllFolders()
-			if err := a.api.SaveSession(a.sessionFile); err != nil {
-				a.setError("会话保存失败: " + err.Error())
-			}
-			a.reload()
+			a.enterFiles(email)
 		})
 	})
 }
@@ -1541,6 +1646,19 @@ func loadSettings(path string) appSettings {
 	}
 	if s.MaxDownloads < 1 || s.MaxDownloads > 10 {
 		s.MaxDownloads = 1
+	}
+	// Quick upload panel defaults to on for fresh installs and for older
+	// settings files that do not yet contain the key.
+	data, err := os.ReadFile(path)
+	if err != nil {
+		s.QuickUploadOn = true
+		return s
+	}
+	var probe map[string]json.RawMessage
+	if json.Unmarshal(data, &probe) == nil {
+		if _, ok := probe["quickUploadOn"]; !ok {
+			s.QuickUploadOn = true
+		}
 	}
 	return s
 }
@@ -1857,7 +1975,12 @@ func (a *app) pickAndUpload() {
 	if err != nil || len(paths) == 0 {
 		return
 	}
+	a.enqueueUploads(paths, true)
+}
 
+// enqueueUploads is shared by the main-window dialog (opens the upload center)
+// and the floating island (keeps the upload center closed).
+func (a *app) enqueueUploads(paths []string, openCenter bool) {
 	tasks := make([]*uploadTask, 0, len(paths))
 	for _, path := range paths {
 		name := filepath.Base(path)
@@ -1872,7 +1995,9 @@ func (a *app) pickAndUpload() {
 	}
 
 	// State changes happen on the main thread; network work runs on workers.
-	a.uploadCenter = true
+	if openCenter {
+		a.uploadCenter = true
+	}
 	a.uploads = append(a.uploads, tasks...)
 	sem := make(chan struct{}, 10)
 	var wg sync.WaitGroup
@@ -2010,6 +2135,7 @@ func main() {
 	}
 	a.sessionFile = filepath.Join(configDir, "session.json")
 	a.settingsPath = filepath.Join(configDir, "settings.json")
+	a.avatarCacheDir = filepath.Join(configDir, "avatar-cache")
 	a.settings = loadSettings(a.settingsPath)
 	if err := os.MkdirAll(configDir, 0700); err != nil {
 		fmt.Fprintln(os.Stderr, "create config dir:", err)
@@ -2042,6 +2168,8 @@ func main() {
 			Content:       ui.View(a.view),
 		})
 		a.win = win
+		a.setupIsland()
+		a.applyIslandEnabled()
 		// Restore a previous login if the saved session is still valid.
 		go func() {
 			email, ok := a.api.SessionEmail()
@@ -2052,6 +2180,7 @@ func main() {
 					a.screen = "files"
 					a.loadAllFolders()
 					a.reload()
+					a.loadProfile()
 				} else {
 					a.screen = "login"
 				}

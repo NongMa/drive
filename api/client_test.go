@@ -1,7 +1,10 @@
 package api
 
 import (
+	"encoding/json"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -53,5 +56,33 @@ func TestSessionRoundTrip(t *testing.T) {
 	second.ClearSession(path)
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("session file not removed: %v", err)
+	}
+}
+
+func TestUpdateProfileOmitsEmptyName(t *testing.T) {
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPatch {
+			t.Errorf("method=%s want PATCH", r.Method)
+		}
+		body, _ := io.ReadAll(r.Body)
+		if err := json.Unmarshal(body, &got); err != nil {
+			t.Error(err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"1","name":"用户","email":"a@b.com","image":"avatars/1/a.jpg"}`))
+	}))
+	defer srv.Close()
+
+	client := New(srv.URL)
+	key := "avatars/1/a.jpg"
+	if _, err := client.UpdateProfile("", &key); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got["name"]; ok {
+		t.Fatalf("empty name must be omitted, got %v", got)
+	}
+	if got["image"] != key {
+		t.Fatalf("image=%v want %v", got["image"], key)
 	}
 }
