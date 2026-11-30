@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -9,11 +10,11 @@ import (
 )
 
 const (
-	islandWidth    = 440
-	islandOpenH    = 340
-	islandClosedH  = 76
-	islandShortcut = "CmdOrCtrl+Shift+U"
-	islandAnimMs   = 220
+	islandWidth           = 440
+	islandOpenH           = 340
+	islandClosedH         = 76
+	defaultIslandShortcut = "CmdOrCtrl+Shift+U"
+	islandAnimMs          = 220
 	// Tiny strip at the very top center, just near the notch area, so other
 	// apps keep essentially the whole screen.
 	hotspotW = 64
@@ -47,13 +48,33 @@ func (a *app) setupIsland() {
 		a.enqueueUploads(e.Paths, false)
 	})
 
-	if err := mygo.GlobalShortcut.Register(islandShortcut, func() {
-		a.islandPinned = !a.islandPinned
-	}); err != nil {
-		a.setError("注册快速上传快捷键失败: " + err.Error())
-	}
+	a.registerIslandHotkey()
 
 	go a.islandPollLoop()
+}
+
+// registerIslandHotkey binds (or rebinds) the configurable shortcut. A stale
+// registration from a previous instance is unregistered first; failures are
+// recorded for the settings panel instead of raising a red toast.
+func (a *app) registerIslandHotkey() {
+	acc := strings.TrimSpace(a.settings.QuickUploadHotkey)
+	if acc == "" {
+		acc = defaultIslandShortcut
+	}
+	if mygo.GlobalShortcut.IsRegistered(acc) {
+		mygo.GlobalShortcut.Unregister(acc)
+	}
+	a.islandHotkey = acc
+	err := mygo.GlobalShortcut.RegisterWith(acc, mygo.GlobalShortcutOptions{
+		Description: "唤出/收起快速上传面板",
+	}, func() {
+		a.islandPinned = !a.islandPinned
+	})
+	if err != nil {
+		a.islandHotkeyErr = "快捷键被占用: " + err.Error()
+		return
+	}
+	a.islandHotkeyErr = ""
 }
 
 // applyIslandEnabled reacts to the settings toggle immediately.

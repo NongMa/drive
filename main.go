@@ -53,6 +53,10 @@ type app struct {
 	dirDraft        string
 	limitDraft      string
 	islandDraft     bool
+	hotkeyDraft     string
+	hotkeyRecording bool
+	islandHotkeyErr string
+	islandHotkey    string
 	allFolders      []api.Folder
 	foldersLoading  bool
 	expanded        map[string]bool
@@ -157,10 +161,11 @@ type app struct {
 }
 
 type appSettings struct {
-	DownloadDir   string `json:"downloadDir"`
-	MaxDownloads  int    `json:"maxDownloads"`
-	BaseURL       string `json:"baseUrl"`
-	QuickUploadOn bool   `json:"quickUploadOn"`
+	DownloadDir       string `json:"downloadDir"`
+	MaxDownloads      int    `json:"maxDownloads"`
+	BaseURL           string `json:"baseUrl"`
+	QuickUploadOn     bool   `json:"quickUploadOn"`
+	QuickUploadHotkey string `json:"quickUploadHotkey"`
 }
 
 type downloadTask struct {
@@ -659,6 +664,44 @@ func (a *app) settingsDialog(c *ui.Context) {
 				})
 				ui.Switch(c, &a.islandDraft)
 			})
+			recordLabel := "点击录制"
+			if a.hotkeyRecording {
+				recordLabel = "按下快捷键…"
+			} else if a.hotkeyDraft != "" {
+				recordLabel = displayHotkey(a.hotkeyDraft)
+			}
+			recorder := ui.Row(c).Height(36).Padding(0, 14).Radius(9).
+				Background(t.Surface).AlignItems(ui.Center)
+			recorder.Children(func() {
+				ui.Icon(c, iconSearch).FontSize(14).TextColor(t.TextMuted)
+				ui.Text(c, recordLabel).FontSize(12).
+					TextColor(t.Accent)
+			})
+			if a.hotkeyRecording {
+				recorder.Focus().AutoFocus().ObserveInput(func(ev ui.InputEvent) {
+					if ev.Kind != ui.InputKeyDown || ev.Repeat {
+						return
+					}
+					if ev.Key == ui.KeyEscape {
+						a.hotkeyRecording = false
+						return
+					}
+					acc := keyAccelerator(ev.Mods, ev.Key)
+					if acc == "" {
+						return
+					}
+					a.hotkeyDraft = acc
+					a.hotkeyRecording = false
+				})
+			}
+			if recorder.Clicked() {
+				a.hotkeyRecording = !a.hotkeyRecording
+			}
+			if a.islandHotkeyErr != "" {
+				ui.Text(c, a.islandHotkeyErr).FontSize(10).TextColor(ui.Hex("#ffb27a"))
+			} else {
+				ui.Text(c, "已绑定："+displayHotkey(a.islandHotkey)).FontSize(10).TextColor(t.TextMuted)
+			}
 
 			divider(c)
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -731,11 +774,15 @@ func (a *app) settingsDialog(c *ui.Context) {
 						}
 					}
 					a.settings.QuickUploadOn = a.islandDraft
+					if hk := strings.TrimSpace(a.hotkeyDraft); hk != "" {
+						a.settings.QuickUploadHotkey = hk
+					}
 					if err := saveSettings(a.settingsPath, a.settings); err != nil {
 						a.setError("保存设置失败: " + err.Error())
 					} else {
 						a.setSuccess("设置已保存")
 						a.pumpDownloads()
+						a.registerIslandHotkey()
 						a.applyIslandEnabled()
 					}
 					a.settingsOpen = false
@@ -937,6 +984,7 @@ func (a *app) filesContent(c *ui.Context) {
 				}
 				a.limitDraft = strconv.Itoa(a.maxDownloads())
 				a.islandDraft = a.settings.QuickUploadOn
+				a.hotkeyDraft = a.settings.QuickUploadHotkey
 				a.settingsOpen = true
 				a.loadAllFolders()
 			}
@@ -1652,6 +1700,7 @@ func loadSettings(path string) appSettings {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		s.QuickUploadOn = true
+		s.QuickUploadHotkey = defaultIslandShortcut
 		return s
 	}
 	var probe map[string]json.RawMessage
@@ -1659,6 +1708,9 @@ func loadSettings(path string) appSettings {
 		if _, ok := probe["quickUploadOn"]; !ok {
 			s.QuickUploadOn = true
 		}
+	}
+	if strings.TrimSpace(s.QuickUploadHotkey) == "" {
+		s.QuickUploadHotkey = defaultIslandShortcut
 	}
 	return s
 }
