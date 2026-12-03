@@ -1321,10 +1321,10 @@ func (a *app) filesContent(c *ui.Context) {
 							ui.Text(c, "上传文件或新建文件夹开始使用").FontSize(12).TextColor(t.TextMuted)
 						})
 					}
-					// Pagination — mirrors the web client's list pager: page is
-					// 1-based, 20/50/100 per page, with prev/next navigation.
-					// Hidden for a single page of results.
-					if a.totalPages > 1 || a.page > 1 {
+					// Pagination at the bottom of the file area — mirrors the web
+					// client's list pager. Stays visible even with a single page so
+					// the page-size switch is always reachable.
+					if a.total > 0 || a.page > 1 {
 						divider(c)
 						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 							ui.Text(c, fmt.Sprintf("第 %d / %d 页 · 共 %d 个文件", a.page, a.totalPages, a.total)).
@@ -1344,15 +1344,17 @@ func (a *app) filesContent(c *ui.Context) {
 									a.setPageSize(s)
 								}
 							}
-							if iconOnlyButton(c, iconChevronLeft, 28).
-								Disabled(a.page <= 1 || a.loading).Clicked() {
-								a.page--
-								a.reload()
-							}
-							if iconOnlyButton(c, iconChevronRight, 28).
-								Disabled(!a.hasMore || a.loading).Clicked() {
-								a.page++
-								a.reload()
+							if a.totalPages > 1 {
+								if iconOnlyButton(c, iconChevronLeft, 28).
+									Disabled(a.page <= 1 || a.loading).Clicked() {
+									a.page--
+									a.reload()
+								}
+								if iconOnlyButton(c, iconChevronRight, 28).
+									Disabled(!a.hasMore || a.loading).Clicked() {
+									a.page++
+									a.reload()
+								}
 							}
 						})
 					}

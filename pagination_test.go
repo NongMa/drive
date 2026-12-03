@@ -69,3 +69,27 @@ func TestPaginationControlsRender(t *testing.T) {
 		}
 	}
 }
+
+// With 100 per page there may be only one page, but the bottom pager must stay
+// visible so the user can go back to 20/50.
+func TestPagerVisibleOnSinglePage(t *testing.T) {
+	a := &app{
+		screen:     "files",
+		email:      "test@example.com",
+		viewMode:   "list",
+		files:      []api.File{{ID: "a", Name: "only.jpg", MimeType: "image/jpeg"}},
+		downloads:  map[string]*downloadTask{},
+		expanded:   map[string]bool{},
+		page:       1,
+		pageSize:   100,
+		total:      21,
+		totalPages: 1,
+		hasMore:    false,
+	}
+	tt := ui.NewTester(a.view, 1400, 900)
+	for _, text := range []string{"第 1 / 1 页 · 共 21 个文件", "每页", "20"} {
+		if !tt.HasText(text) {
+			t.Fatalf("missing %q in single-page pager, texts: %q", text, tt.Texts())
+		}
+	}
+}
