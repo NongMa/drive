@@ -1564,6 +1564,10 @@ func (a *app) refreshCaptcha() {
 }
 
 func (a *app) doLogin() {
+	if strings.TrimSpace(a.base) == "" {
+		a.loginError = "请输入服务地址"
+		return
+	}
 	a.busy = true
 	a.loginError = ""
 	email, pass := a.email, a.pass

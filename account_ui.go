@@ -34,6 +34,10 @@ func (a *app) enterFiles(email string) {
 }
 
 func (a *app) requestCode(email, purpose string, errTarget *string) {
+	if strings.TrimSpace(a.base) == "" {
+		*errTarget = "请输入服务地址"
+		return
+	}
 	if strings.TrimSpace(email) == "" {
 		*errTarget = "请输入邮箱"
 		return
@@ -127,6 +131,7 @@ func (a *app) loginLink(c *ui.Context) {
 
 func (a *app) registerContent(c *ui.Context) {
 	authShell(c, "注册账号", "使用授权码和邮箱验证码创建账号", func() {
+		field(c, "服务地址", &a.base, "https://your-app.vercel.app", false, func() { a.setBase(a.base) })
 		field(c, "授权码", &a.inviteCode, "管理员提供的授权码", false)
 		field(c, "昵称（可选）", &a.regName, "你的显示名称", false)
 		field(c, "邮箱", &a.regEmail, "name@example.com", false)
@@ -151,6 +156,7 @@ func (a *app) resetContent(c *ui.Context) {
 			}
 			return
 		}
+		field(c, "服务地址", &a.base, "https://your-app.vercel.app", false, func() { a.setBase(a.base) })
 		field(c, "邮箱", &a.resetEmail, "name@example.com", false)
 		codeField(c, &a.resetCode, a, "reset", &a.resetErr)
 		field(c, "新密码", &a.resetPass, "至少 6 位", true)
@@ -164,6 +170,10 @@ func (a *app) resetContent(c *ui.Context) {
 }
 
 func (a *app) doRegister() {
+	if strings.TrimSpace(a.base) == "" {
+		a.regErr = "请输入服务地址"
+		return
+	}
 	if strings.TrimSpace(a.inviteCode) == "" {
 		a.regErr = "请输入授权码"
 		return
@@ -206,6 +216,10 @@ func (a *app) doRegister() {
 }
 
 func (a *app) doResetPassword() {
+	if strings.TrimSpace(a.base) == "" {
+		a.resetErr = "请输入服务地址"
+		return
+	}
 	if strings.TrimSpace(a.resetCode) == "" {
 		a.resetErr = "请输入邮箱验证码"
 		return

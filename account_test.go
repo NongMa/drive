@@ -30,10 +30,10 @@ func hasAll(texts []string, want ...string) bool {
 }
 
 func TestRegisterAndResetViews(t *testing.T) {
-	if got := viewTexts(t, "register"); !hasAll(got, "授权码", "昵称（可选）", "邮箱验证码", "确认密码", "注册", "返回登录") {
+	if got := viewTexts(t, "register"); !hasAll(got, "服务地址", "授权码", "昵称（可选）", "邮箱验证码", "确认密码", "注册", "返回登录") {
 		t.Fatalf("register view missing fields: %q", got)
 	}
-	if got := viewTexts(t, "reset"); !hasAll(got, "邮箱验证码", "新密码", "确认新密码", "重置密码", "返回登录") {
+	if got := viewTexts(t, "reset"); !hasAll(got, "服务地址", "邮箱验证码", "新密码", "确认新密码", "重置密码", "返回登录") {
 		t.Fatalf("reset view missing fields: %q", got)
 	}
 }
@@ -54,7 +54,7 @@ func TestProfileView(t *testing.T) {
 }
 
 func TestRegisterValidation(t *testing.T) {
-	a := &app{}
+	a := &app{base: defaultBaseURL}
 	a.doRegister()
 	if a.regErr != "请输入授权码" {
 		t.Fatalf("empty invite: %q", a.regErr)
@@ -105,7 +105,7 @@ func TestChangePasswordValidation(t *testing.T) {
 }
 
 func TestResetValidation(t *testing.T) {
-	a := &app{}
+	a := &app{base: defaultBaseURL}
 	a.resetCode = "123456"
 	a.resetPass, a.resetConfirm = "12345", "12345"
 	a.doResetPassword()
@@ -116,5 +116,34 @@ func TestResetValidation(t *testing.T) {
 	a.doResetPassword()
 	if a.resetErr != "两次输入的密码不一致" {
 		t.Fatalf("mismatch: %q", a.resetErr)
+	}
+}
+
+// Every auth flow must refuse to run without a server address and tell the
+// user which field to fill, instead of firing a request at an empty base URL.
+func TestServerAddressValidation(t *testing.T) {
+	a := &app{}
+	a.doRegister()
+	if a.regErr != "请输入服务地址" {
+		t.Fatalf("register: %q", a.regErr)
+	}
+
+	b := &app{}
+	b.doResetPassword()
+	if b.resetErr != "请输入服务地址" {
+		t.Fatalf("reset: %q", b.resetErr)
+	}
+
+	c := &app{}
+	c.doLogin()
+	if c.loginError != "请输入服务地址" {
+		t.Fatalf("login: %q", c.loginError)
+	}
+
+	errMsg := ""
+	d := &app{}
+	d.requestCode("a@b.com", "register", &errMsg)
+	if errMsg != "请输入服务地址" {
+		t.Fatalf("code: %q", errMsg)
 	}
 }
