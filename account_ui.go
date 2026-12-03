@@ -29,7 +29,7 @@ func (a *app) enterFiles(email string) {
 	if err := a.api.SaveSession(a.sessionFile); err != nil {
 		a.setError("会话保存失败: " + err.Error())
 	}
-	a.reload()
+	a.reloadFirstPage()
 	a.loadProfile()
 }
 

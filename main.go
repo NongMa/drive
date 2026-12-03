@@ -98,6 +98,15 @@ type app struct {
 	folderNameDraft  string
 	shareURL         string
 
+	// File pagination. page is 1-based; pageSize mirrors the server's
+	// 1–100 clamp and is persisted in settings. total/totalPages/hasMore
+	// come from the paginated GET /api/files response.
+	page       int
+	pageSize   int
+	total      int
+	totalPages int
+	hasMore    bool
+
 	updateChecking bool
 	updateState    string
 	updateErr      string
@@ -166,6 +175,7 @@ type appSettings struct {
 	BaseURL           string `json:"baseUrl"`
 	QuickUploadOn     bool   `json:"quickUploadOn"`
 	QuickUploadHotkey string `json:"quickUploadHotkey"`
+	PageSize          int    `json:"pageSize"`
 }
 
 type downloadTask struct {
@@ -1014,7 +1024,7 @@ func (a *app) filesContent(c *ui.Context) {
 							}
 						}
 					})
-					ui.Text(c, fmt.Sprintf("共 %d 个文件", len(a.files))).
+					ui.Text(c, fmt.Sprintf("共 %d 个文件", a.total)).
 						FontSize(11).TextColor(t.TextMuted)
 				})
 				ui.Box(c).Height(8)
@@ -1029,11 +1039,11 @@ func (a *app) filesContent(c *ui.Context) {
 					search := ui.TextInput(c, &a.query).Placeholder("搜索文件…").
 						Width(220).Height(34).Radius(9).Background(ui.Transparent)
 					if search.Submitted() {
-						a.reload()
+						a.reloadFirstPage()
 					}
 					tools.Pane(search)
 					if tools.Pane(iconButtonBare(c, iconSearch, "搜索", 34, false)).Clicked() {
-						a.reload()
+						a.reloadFirstPage()
 					}
 					if tools.Pane(iconButtonBare(c, iconRefresh, "刷新", 34, false)).Clicked() {
 						a.reload()
@@ -1311,6 +1321,41 @@ func (a *app) filesContent(c *ui.Context) {
 							ui.Text(c, "上传文件或新建文件夹开始使用").FontSize(12).TextColor(t.TextMuted)
 						})
 					}
+					// Pagination — mirrors the web client's list pager: page is
+					// 1-based, 20/50/100 per page, with prev/next navigation.
+					// Hidden for a single page of results.
+					if a.totalPages > 1 || a.page > 1 {
+						divider(c)
+						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, fmt.Sprintf("第 %d / %d 页 · 共 %d 个文件", a.page, a.totalPages, a.total)).
+								FontSize(11).TextColor(t.TextMuted).Grow(1)
+							ui.Text(c, "每页").FontSize(11).TextColor(t.TextMuted)
+							for _, size := range []int{20, 50, 100} {
+								s := size
+								var btn ui.Element
+								if s == a.pageSize {
+									btn = ui.Button(c, strconv.Itoa(s)).Height(28).Radius(8).
+										Material(glass.Glass{Tint: t.Accent, Interactive: true}).
+										TextColor(t.AccentText)
+								} else {
+									btn = ghost(c, strconv.Itoa(s), 28)
+								}
+								if btn.Clicked() {
+									a.setPageSize(s)
+								}
+							}
+							if iconOnlyButton(c, iconChevronLeft, 28).
+								Disabled(a.page <= 1 || a.loading).Clicked() {
+								a.page--
+								a.reload()
+							}
+							if iconOnlyButton(c, iconChevronRight, 28).
+								Disabled(!a.hasMore || a.loading).Clicked() {
+								a.page++
+								a.reload()
+							}
+						})
+					}
 					if a.shareURL != "" {
 						ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(8, 12).Radius(10).
 							Material(glass.Glass{}).Children(func() {
@@ -1529,13 +1574,22 @@ func (a *app) doLogin() {
 	})
 }
 
+// reload fetches the current page. Callers that change the folder, search
+// term or page size must reset a.page first (see reloadFirstPage).
 func (a *app) reload() {
 	folder, query := a.current, a.query
+	page, pageSize := a.page, a.pageSize
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 || pageSize > 100 {
+		pageSize = 20
+	}
 	a.loading = true
 	a.loadError = ""
 	a.gridSelected.Clear()
 	a.async(func() {
-		files, ferr := a.api.Files(folder, query, 1, 100, a.sortAsc)
+		files, ferr := a.api.Files(folder, query, page, pageSize, a.sortAsc)
 		folders, derr := a.api.Folders(folder)
 		a.win.Update(func() {
 			a.loading = false
@@ -1543,12 +1597,52 @@ func (a *app) reload() {
 				a.loadError = "加载文件失败: " + ferr.Error()
 			} else {
 				a.files = files.Files
+				a.total = files.Total
+				// Trust echoed paging metadata only when valid; an older backend
+				// that ignores these params must not reset our local state.
+				if files.Page >= 1 {
+					a.page = files.Page
+				}
+				if files.PageSize >= 1 && files.PageSize <= 100 {
+					a.pageSize = files.PageSize
+				}
+				a.hasMore = files.HasMore
+				a.totalPages = pageCount(files.Total, a.pageSize)
+				// A delete may have removed the last item on the last page.
+				if a.page > a.totalPages {
+					a.page = a.totalPages
+					a.reload()
+				}
 			}
 			if derr == nil {
 				a.folders = folders
 			}
 		})
 	})
+}
+
+// reloadFirstPage is the entry point for folder/search/page-size changes:
+// every new context starts at page 1, like the web client.
+func (a *app) reloadFirstPage() {
+	a.page = 1
+	a.reload()
+}
+
+func pageCount(total, pageSize int) int {
+	if pageSize < 1 {
+		return 1
+	}
+	return max(1, (total+pageSize-1)/pageSize)
+}
+
+func (a *app) setPageSize(size int) {
+	if size != 20 && size != 50 && size != 100 {
+		return
+	}
+	a.pageSize = size
+	a.settings.PageSize = size
+	_ = saveSettings(a.settingsPath, a.settings)
+	a.reloadFirstPage()
 }
 
 func (a *app) folderPath(id string) []api.Folder {
@@ -1574,7 +1668,7 @@ func (a *app) openFolderID(id string) {
 	a.current = id
 	a.crumbs = a.folderPath(id)
 	a.query = ""
-	a.reload()
+	a.reloadFirstPage()
 }
 
 func (a *app) openFolder(f api.Folder) {
@@ -1629,7 +1723,7 @@ func (a *app) goBack() {
 	} else {
 		a.current = a.crumbs[len(a.crumbs)-1].ID
 	}
-	a.reload()
+	a.reloadFirstPage()
 }
 
 func (a *app) createFolder(name string) {
@@ -1694,6 +1788,10 @@ func loadSettings(path string) appSettings {
 	}
 	if s.MaxDownloads < 1 || s.MaxDownloads > 10 {
 		s.MaxDownloads = 1
+	}
+	// Page size follows the web client: 20 by default, one of 20/50/100.
+	if s.PageSize != 20 && s.PageSize != 50 && s.PageSize != 100 {
+		s.PageSize = 20
 	}
 	// Quick upload panel defaults to on for fresh installs and for older
 	// settings files that do not yet contain the key.
@@ -2189,6 +2287,8 @@ func main() {
 	a.settingsPath = filepath.Join(configDir, "settings.json")
 	a.avatarCacheDir = filepath.Join(configDir, "avatar-cache")
 	a.settings = loadSettings(a.settingsPath)
+	a.pageSize = a.settings.PageSize
+	a.page = 1
 	if err := os.MkdirAll(configDir, 0700); err != nil {
 		fmt.Fprintln(os.Stderr, "create config dir:", err)
 	}
@@ -2231,7 +2331,7 @@ func main() {
 					a.email = email
 					a.screen = "files"
 					a.loadAllFolders()
-					a.reload()
+					a.reloadFirstPage()
 					a.loadProfile()
 				} else {
 					a.screen = "login"
