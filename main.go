@@ -217,6 +217,18 @@ var uploadCategories = []fileCategory{
 
 func (a *app) setAPI() { a.api = api.New(a.base) }
 
+// setBase changes the server address and persists it immediately. A reinstall
+// drops env vars and the bundled .env, so without this the app falls back to
+// localhost and the saved session cookies are bound to the wrong host.
+func (a *app) setBase(base string) {
+	a.base = strings.TrimSpace(base)
+	a.setAPI()
+	if a.settingsPath != "" && a.settings.BaseURL != a.base {
+		a.settings.BaseURL = a.base
+		_ = saveSettings(a.settingsPath, a.settings)
+	}
+}
+
 func (a *app) async(fn func()) {
 	go func() {
 		fn()
@@ -895,7 +907,7 @@ func (a *app) loginContent(c *ui.Context) {
 			})
 			divider(c)
 
-			field(c, "服务地址", &a.base, "https://your-app.vercel.app", false, func() { a.setAPI() })
+			field(c, "服务地址", &a.base, "https://your-app.vercel.app", false, func() { a.setBase(a.base) })
 			field(c, "邮箱", &a.email, "name@example.com", false)
 			field(c, "密码", &a.pass, "请输入密码", true)
 
@@ -2301,8 +2313,7 @@ func main() {
 		a.setAPI()
 	}
 	if env := strings.TrimSpace(os.Getenv("RESOURCE_HUB_API")); env != "" {
-		a.base = env
-		a.setAPI()
+		a.setBase(env)
 	}
 	if err := a.api.LoadSession(a.sessionFile); err == nil {
 		a.restoring = true
@@ -2332,6 +2343,9 @@ func main() {
 				if ok {
 					a.email = email
 					a.screen = "files"
+					// NextAuth may rotate the session cookie on each check. Persist
+					// the refreshed value so the saved session keeps working.
+					_ = a.api.SaveSession(a.sessionFile)
 					a.loadAllFolders()
 					a.reloadFirstPage()
 					a.loadProfile()

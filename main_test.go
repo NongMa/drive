@@ -38,6 +38,27 @@ func TestSettingsPersistBaseURL(t *testing.T) {
 	}
 }
 
+// The server address must be written as soon as it is set (env var, .env or
+// the login field), so a reinstall does not fall back to localhost and lose
+// the saved session.
+func TestSetBasePersistsForReinstall(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	a := &app{settingsPath: path}
+	a.settings = loadSettings(path)
+	a.setBase("https://nongma.example.com/")
+	if a.api == nil || a.api.Base != "https://nongma.example.com" {
+		t.Fatalf("api base = %v", a.api)
+	}
+	if got := loadSettings(path); got.BaseURL != "https://nongma.example.com/" {
+		t.Fatalf("persisted base = %q", got.BaseURL)
+	}
+	// Changing the address again updates the saved value.
+	a.setBase("https://other.example.com")
+	if got := loadSettings(path); got.BaseURL != "https://other.example.com" {
+		t.Fatalf("updated base = %q", got.BaseURL)
+	}
+}
+
 // The view runs without a window in tests, so the login screen can be
 // checked without opening a GUI.
 func TestLoginView(t *testing.T) {
