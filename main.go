@@ -2337,6 +2337,10 @@ func main() {
 			Content:       ui.View(a.view),
 		})
 		a.win = win
+		// The island is an always-on-top, taskbar-less window. Without this it
+		// outlives the main window and leaves no way to close it once the
+		// settings screen is gone.
+		win.OnClosed(func() { a.shutdownIsland() })
 		a.setupIsland()
 		a.applyIslandEnabled()
 		// Restore a previous login if the saved session is still valid.

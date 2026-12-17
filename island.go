@@ -89,6 +89,38 @@ func (a *app) applyIslandEnabled() {
 	}
 }
 
+// shutdownIsland releases the global hotkey and destroys the floating window.
+// Called when the main window closes so a hidden always-on-top island cannot
+// outlive the app it belongs to. Safe to call more than once.
+func (a *app) shutdownIsland() {
+	acc := strings.TrimSpace(a.islandHotkey)
+	if acc == "" {
+		acc = defaultIslandShortcut
+	}
+	if mygo.GlobalShortcut.IsRegistered(acc) {
+		mygo.GlobalShortcut.Unregister(acc)
+	}
+	a.islandWant, a.islandPinned, a.islandOpen = false, false, 0
+	if a.island != nil {
+		a.island.Destroy()
+		a.island = nil
+	}
+}
+
+// disableQuickUpload is the island's own close action: it switches the feature
+// off and persists the choice, so the user is not forced to reopen the main
+// window and dig through settings to get rid of the floating pill.
+func (a *app) disableQuickUpload() {
+	a.settings.QuickUploadOn = false
+	a.islandWant, a.islandPinned, a.islandOpen = false, false, 0
+	if a.island != nil {
+		a.island.Hide()
+	}
+	if a.settingsPath != "" {
+		_ = saveSettings(a.settingsPath, a.settings)
+	}
+}
+
 // islandPollLoop runs off the UI thread and posts only state changes to the
 // main thread, so the main window never redraws every poll tick.
 func (a *app) islandPollLoop() {
@@ -187,8 +219,9 @@ func (a *app) islandView(c *ui.Context) {
 						Background(t.Accent).TextColor(ui.Hex("#FFFFFF")).Clicked() {
 						a.pickAndUpload()
 					}
-					if iconOnlyButton(c, iconX, 26).Clicked() {
-						a.islandPinned, a.islandWant = false, false
+					if iconOnlyButton(c, iconX, 26).
+						Tooltip("关闭快捷上传面板（可在设置中重新开启）").Clicked() {
+						a.disableQuickUpload()
 					}
 				})
 			})
